@@ -256,8 +256,9 @@ namespace NinjaTrader.NinjaScript.Strategies
 			}
 			catch (Exception ex)
 			{
-				Print(string.Format("{0}: ERROR in OnBarUpdate: {1}", Time[0], ex.Message));
+				Print(string.Format("{0}: CRITICAL ERROR in OnBarUpdate: {1}", Time[0], ex.Message));
 				Print(string.Format("Stack Trace: {0}", ex.StackTrace));
+				CloseAllPositionsOnError("OnBarUpdate exception");
 			}
 		}
 
@@ -1153,30 +1154,20 @@ namespace NinjaTrader.NinjaScript.Strategies
 							trailDistance = step1Ticks;
 					}
 
-					double newStopPrice = currentPrice - (trailDistance * TickSize);
+					double currentBid = GetCurrentBidPrice();
+					double newStopPrice = currentBid - (trailDistance * TickSize);
 
 					if (trailStopPrice[contractIndex] == 0 || newStopPrice > trailStopPrice[contractIndex])
 					{
-						double currentBid = GetCurrentBidPrice();
-						double safeMinStop = currentBid - ((trailDistance + MinimumStopDistanceTicks) * TickSize);
+						trailStopPrice[contractIndex] = newStopPrice;
 
-						if (newStopPrice >= currentBid)
+						if (TrySetStopLoss(trailStopPrice[contractIndex], MarketPosition.Long, currentPrice))
 						{
-							newStopPrice = safeMinStop;
-						}
-
-						if (newStopPrice > trailStopPrice[contractIndex] || trailStopPrice[contractIndex] == 0)
-						{
-							trailStopPrice[contractIndex] = newStopPrice;
-
-							if (TrySetStopLoss(trailStopPrice[contractIndex], MarketPosition.Long, currentPrice))
-							{
-								stopOrderRetryCount = 0;
-								lastStopOrderAttempt = Time[0];
-								string contractLabel = EnableMultiContract ? string.Format(" Contract {0}", contractIndex + 1) : "";
-								Print(string.Format("{0}:{1} Long Trailing Stop updated to {2:F2} (Trail: {3:F1} ticks, Profit: {4:F1} ticks)",
-									Time[0], contractLabel, trailStopPrice[contractIndex], trailDistance, unrealizedProfitTicks));
-							}
+							stopOrderRetryCount = 0;
+							lastStopOrderAttempt = Time[0];
+							string contractLabel = EnableMultiContract ? string.Format(" Contract {0}", contractIndex + 1) : "";
+							Print(string.Format("{0}:{1} LONG Trailing Stop → {2:F2} (Bid: {3:F2}, Trail: {4} ticks, Profit: {5:F1})",
+								Time[0], contractLabel, trailStopPrice[contractIndex], currentBid, trailDistance, unrealizedProfitTicks));
 						}
 					}
 				}
@@ -1204,37 +1195,28 @@ namespace NinjaTrader.NinjaScript.Strategies
 							trailDistance = step1Ticks;
 					}
 
-					double newStopPrice = currentPrice + (trailDistance * TickSize);
+					double currentAsk = GetCurrentAskPrice();
+					double newStopPrice = currentAsk + (trailDistance * TickSize);
 
 					if (trailStopPrice[contractIndex] == 0 || newStopPrice < trailStopPrice[contractIndex])
 					{
-						double currentAsk = GetCurrentAskPrice();
-						double safeMinStop = currentAsk + ((trailDistance + MinimumStopDistanceTicks) * TickSize);
+						trailStopPrice[contractIndex] = newStopPrice;
 
-						if (newStopPrice <= currentAsk)
+						if (TrySetStopLoss(trailStopPrice[contractIndex], MarketPosition.Short, currentPrice))
 						{
-							newStopPrice = safeMinStop;
-						}
-
-						if (newStopPrice < trailStopPrice[contractIndex] || trailStopPrice[contractIndex] == 0)
-						{
-							trailStopPrice[contractIndex] = newStopPrice;
-
-							if (TrySetStopLoss(trailStopPrice[contractIndex], MarketPosition.Short, currentPrice))
-							{
-								stopOrderRetryCount = 0;
-								lastStopOrderAttempt = Time[0];
-								string contractLabel = EnableMultiContract ? string.Format(" Contract {0}", contractIndex + 1) : "";
-								Print(string.Format("{0}:{1} Short Trailing Stop updated to {2:F2} (Trail: {3:F1} ticks, Profit: {4:F1} ticks)",
-									Time[0], contractLabel, trailStopPrice[contractIndex], trailDistance, unrealizedProfitTicks));
-							}
+							stopOrderRetryCount = 0;
+							lastStopOrderAttempt = Time[0];
+							string contractLabel = EnableMultiContract ? string.Format(" Contract {0}", contractIndex + 1) : "";
+							Print(string.Format("{0}:{1} SHORT Trailing Stop → {2:F2} (Ask: {3:F2}, Trail: {4} ticks, Profit: {5:F1})",
+								Time[0], contractLabel, trailStopPrice[contractIndex], currentAsk, trailDistance, unrealizedProfitTicks));
 						}
 					}
 				}
 			}
 			catch (Exception ex)
 			{
-				Print(string.Format("{0}: ERROR managing contract {1} trailing stop: {2}", Time[0], contractIndex + 1, ex.Message));
+				Print(string.Format("{0}: CRITICAL ERROR in contract {1} trail: {2}", Time[0], contractIndex + 1, ex.Message));
+				CloseAllPositionsOnError("Trail calculation failed");
 			}
 		}
 
@@ -1248,27 +1230,31 @@ namespace NinjaTrader.NinjaScript.Strategies
 
 				if (position == MarketPosition.Short)
 				{
-					double minAllowedStop = currentAsk + ((MinimumStopDistanceTicks + 3) * TickSize);
+					double minAllowedStop = currentAsk + (MinimumStopDistanceTicks * TickSize);
 
-					if (stopPrice > minAllowedStop)
+					if (stopPrice >= minAllowedStop)
 					{
 						isValidStop = true;
 					}
 					else
 					{
+						Print(string.Format("{0}: SHORT stop {1:F2} invalid - must be >= {2:F2} (Ask: {3:F2} + {4} ticks)",
+							Time[0], stopPrice, minAllowedStop, currentAsk, MinimumStopDistanceTicks));
 						return false;
 					}
 				}
 				else if (position == MarketPosition.Long)
 				{
-					double maxAllowedStop = currentBid - ((MinimumStopDistanceTicks + 3) * TickSize);
+					double maxAllowedStop = currentBid - (MinimumStopDistanceTicks * TickSize);
 
-					if (stopPrice < maxAllowedStop)
+					if (stopPrice <= maxAllowedStop)
 					{
 						isValidStop = true;
 					}
 					else
 					{
+						Print(string.Format("{0}: LONG stop {1:F2} invalid - must be <= {2:F2} (Bid: {3:F2} - {4} ticks)",
+							Time[0], stopPrice, maxAllowedStop, currentBid, MinimumStopDistanceTicks));
 						return false;
 					}
 				}
@@ -1282,7 +1268,10 @@ namespace NinjaTrader.NinjaScript.Strategies
 					}
 					catch (Exception setStopEx)
 					{
-						Print(string.Format("{0}: SetStopLoss rejected price {1:F2}: {2}", Time[0], stopPrice, setStopEx.Message));
+						Print(string.Format("{0}: SetStopLoss REJECTED - Price: {1:F2}, Position: {2}, Error: {3}",
+							Time[0], stopPrice, position, setStopEx.Message));
+
+						CloseAllPositionsOnError("Stop order rejected");
 						return false;
 					}
 				}
@@ -1291,7 +1280,8 @@ namespace NinjaTrader.NinjaScript.Strategies
 			}
 			catch (Exception ex)
 			{
-				Print(string.Format("{0}: ERROR in TrySetStopLoss: {1} - Strategy continues running", Time[0], ex.Message));
+				Print(string.Format("{0}: CRITICAL ERROR in TrySetStopLoss: {1}", Time[0], ex.Message));
+				CloseAllPositionsOnError("Stop calculation error");
 				return false;
 			}
 		}
@@ -1323,6 +1313,39 @@ namespace NinjaTrader.NinjaScript.Strategies
 			catch
 			{
 				return Close[0];
+			}
+		}
+
+		private void CloseAllPositionsOnError(string reason)
+		{
+			try
+			{
+				if (Position.MarketPosition != MarketPosition.Flat)
+				{
+					Print(string.Format("{0}: CLOSING ALL POSITIONS - Reason: {1}", Time[0], reason));
+
+					if (Position.MarketPosition == MarketPosition.Long)
+					{
+						ExitLong();
+					}
+					else if (Position.MarketPosition == MarketPosition.Short)
+					{
+						ExitShort();
+					}
+
+					for (int i = 0; i < trailStopPrice.Length; i++)
+					{
+						trailStopPrice[i] = 0;
+						highestProfitReached[i] = 0;
+						lowestProfitReached[i] = 0;
+					}
+
+					stopOrderRetryCount = 0;
+				}
+			}
+			catch (Exception ex)
+			{
+				Print(string.Format("{0}: ERROR closing positions: {1}", Time[0], ex.Message));
 			}
 		}
 
